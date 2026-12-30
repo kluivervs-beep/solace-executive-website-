@@ -1,3 +1,5 @@
+-- send_sla_reminders() is replaced by bouw-team.sql. Do not run this file
+-- again after that one: it would bring the old rules back.
 -- Waiting-time reminders for the team, sent by the server. The status is read
 -- at the moment of sending, so a cancelled or answered item stays silent.
 -- (The app used to plan these on the phone and could not withdraw them.)

@@ -1,3 +1,5 @@
+-- office_morning_report() is replaced by bouw-team.sql. After running this
+-- file again, run bouw-team.sql once more.
 -- The office's first two colleagues, both server side: the watchdog (hourly,
 -- warns once a day per problem) and the morning report (08:00 Amsterdam).
 create table if not exists public.office_alerts (
