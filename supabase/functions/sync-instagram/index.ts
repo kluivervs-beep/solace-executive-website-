@@ -12,6 +12,9 @@
 // the other syncs, since stories are only live for 24h and staleness
 // here is much more noticeable.
 //
+// Needs the video_url column from bouw-media.sql before this version is
+// deployed, otherwise the post upsert fails.
+//
 // Requires these secrets (Edge Functions -> Secrets):
 //   SUPABASE_SERVICE_ROLE_KEY — Project Settings -> API -> service_role
 //   SYNC_SECRET               — same value used by sync-empty-legs
@@ -110,7 +113,11 @@ async function syncPosts(token: string) {
   const rows = posts.map((m) => ({
     media_id: m.id,
     media_type: m.media_type,
+    // media_url stays a still image for every post (the website and older app
+    // versions put it straight in an image); the film itself goes in video_url.
+    // Instagram leaves media_url out for some videos, then it stays empty.
     media_url: m.media_type === 'VIDEO' ? m.thumbnail_url : m.media_url,
+    video_url: m.media_type === 'VIDEO' ? m.media_url || null : null,
     permalink: m.permalink,
     caption: m.caption || null,
     posted_at: m.timestamp,
