@@ -314,7 +314,8 @@ async function notifyStaffOfFlag(
   memberEmail: string,
   reason: string,
   severity: 'warning' | 'severe',
-  flagCount: number
+  flagCount: number,
+  memberId: string
 ) {
   try {
     const { data: admins } = await supabase.from('profiles').select('push_token').eq('is_admin', true).not('push_token', 'is', null);
@@ -324,7 +325,7 @@ async function notifyStaffOfFlag(
       await fetch('https://exp.host/--/api/v2/push/send', {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ to: admin.push_token, title, body, sound: 'default', data: { type: 'concierge' } }),
+        body: JSON.stringify({ to: admin.push_token, title, body, sound: 'default', data: { type: 'chat', memberId } }),
       });
     }
   } catch (e) {
@@ -801,7 +802,7 @@ Deno.serve(async (req) => {
         // pattern (this member has been flagged before), so staff isn't
         // paged for every single boundary-pushing message.
         if (severity === 'severe' || (priorCount || 0) > 0) {
-          await notifyStaffOfFlag(supabase, memberEmail, reason, severity, (priorCount || 0) + 1);
+          await notifyStaffOfFlag(supabase, memberEmail, reason, severity, (priorCount || 0) + 1, memberId);
         }
 
         toolResultContent =
