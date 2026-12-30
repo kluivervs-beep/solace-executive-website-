@@ -36,7 +36,22 @@ const STATUS_LABEL_NL: Record<string, string> = {
   review: 'In beoordeling',
   confirmed: 'Bevestigd',
   done: 'Afgerond',
+  cancelled: 'Geannuleerd',
 };
+
+// The database trigger sends the secret from server_secrets
+// (request-status-secret.sql); a manually set webhook secret still works too.
+async function allowed(req: Request) {
+  const given = req.headers.get('x-webhook-secret');
+  if (!given) return false;
+  if (REQUEST_STATUS_SECRET && given === REQUEST_STATUS_SECRET) return true;
+  const { data } = await supabase
+    .from('server_secrets')
+    .select('value')
+    .eq('name', 'request_status_webhook')
+    .maybeSingle();
+  return !!data && given === data.value;
+}
 
 function buildEmailHtml(name: string, service: string, statusLabel: string): string {
   return `<div style="background:#F3EEE2;padding:32px 16px;font-family:Georgia,'Times New Roman',serif;">
@@ -64,7 +79,7 @@ function buildEmailHtml(name: string, service: string, statusLabel: string): str
 
 Deno.serve(async (req) => {
   try {
-    if (req.headers.get('x-webhook-secret') !== REQUEST_STATUS_SECRET) {
+    if (!(await allowed(req))) {
       return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
     }
 
@@ -107,6 +122,7 @@ Deno.serve(async (req) => {
 
     if (!resendRes.ok) {
       console.error('Resend notify failed:', resendRes.status, await resendRes.text());
+      return new Response(JSON.stringify({ notified: false, mailStatus: resendRes.status }), { status: 502 });
     }
 
     return new Response(JSON.stringify({ notified: true }), {
