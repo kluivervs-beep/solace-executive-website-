@@ -247,3 +247,11 @@ create policy "admins manage receipts" on storage.objects
   for all to authenticated
   using (bucket_id = 'authenticity-receipts' and public.is_admin())
   with check (bucket_id = 'authenticity-receipts' and public.is_admin());
+
+-- 4. Requests the team makes itself (from a WhatsApp message) ----------------
+
+-- So far only the server could create requests. The team may now do so from the
+-- app, for any member. Members still cannot insert.
+drop policy if exists "admins can insert requests" on public.requests;
+create policy "admins can insert requests" on public.requests
+  for insert to authenticated with check (public.is_admin());
