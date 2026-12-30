@@ -212,3 +212,38 @@ create policy "members read their sent proposal photos" on storage.objects
       where p.photo_path = storage.objects.name and p.member_id = auth.uid() and p.sent_at is not null
     )
   );
+
+-- 3. The authenticity file ---------------------------------------------------
+
+-- One per delivered item, team only. It is proof, so it stays when a request
+-- or a member is removed.
+create table if not exists public.authenticity_files (
+  id uuid primary key default gen_random_uuid(),
+  request_id uuid references public.requests(id) on delete set null,
+  member_id uuid references public.profiles(id) on delete set null,
+  item_title text not null,
+  receipt_path text,
+  bought_where text,
+  checks text[] not null default '{}',
+  notes text,
+  created_by uuid default auth.uid(),
+  created_at timestamptz not null default now()
+);
+create index if not exists authenticity_files_request_idx on public.authenticity_files (request_id);
+alter table public.authenticity_files enable row level security;
+revoke all on public.authenticity_files from anon;
+grant select, insert, update, delete on public.authenticity_files to authenticated;
+drop policy if exists "admins manage authenticity files" on public.authenticity_files;
+create policy "admins manage authenticity files" on public.authenticity_files
+  for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+-- Receipts: private, team only.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('authenticity-receipts', 'authenticity-receipts', false, 10485760, array['image/jpeg', 'image/png', 'image/webp', 'image/heic'])
+on conflict (id) do nothing;
+
+drop policy if exists "admins manage receipts" on storage.objects;
+create policy "admins manage receipts" on storage.objects
+  for all to authenticated
+  using (bucket_id = 'authenticity-receipts' and public.is_admin())
+  with check (bucket_id = 'authenticity-receipts' and public.is_admin());
