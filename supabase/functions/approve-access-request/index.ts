@@ -4,7 +4,10 @@
 // access request. Creates the applicant's real login account (or, if the
 // email is already registered, generates a fresh sign-in link for it),
 // emails them a branded link to set their password, and marks the
-// request approved.
+// request approved. The outcome of the mail is stored on the request
+// (approval_mail_sent_at / approval_mail_error, supabase/bouw-team.sql) so the
+// team sees a failed mail; { resend: true } sends it again for a request that
+// is already approved.
 //
 // Login currently only works on the website (login.html) -- the app
 // hasn't shipped to the App Store yet -- so the email points there.
@@ -151,7 +154,8 @@ Deno.serve(async (req) => {
       });
     }
 
-    const { request_id } = await req.json();
+    const { request_id, resend } = await req.json();
+    const mailOnly = resend === true;
     if (!request_id) {
       return new Response(JSON.stringify({ error: 'request_id is required' }), {
         status: 400,
@@ -171,24 +175,49 @@ Deno.serve(async (req) => {
       });
     }
 
-    // Claim the request atomically before doing any of the actual work below.
-    // There was no guard against approving the same request twice (a
-    // double-click, or two staff members approving at once), which would
-    // send the applicant two separate invite/login emails. The status <>
-    // 'approved' condition is checked against the row's live value at the
-    // moment this update locks it, so only the first concurrent call can
-    // ever win the claim.
-    const { data: claimedReq } = await supabase
-      .from('access_requests')
-      .update({ status: 'approved' })
-      .eq('id', request_id)
-      .neq('status', 'approved')
-      .select('id');
-    if (!claimedReq?.length) {
-      return new Response(JSON.stringify({ ok: true, alreadyApproved: true }), {
+    // Best effort: if the columns are not there yet, approving still works.
+    const record = async (fields: Record<string, unknown>) => {
+      const { error } = await supabase.from('access_requests').update(fields).eq('id', request_id);
+      if (error) console.error('Could not record approval mail status:', error.message);
+    };
+
+    if (mailOnly) {
+      if (reqRow.status !== 'approved') {
+        return new Response(JSON.stringify({ error: 'This request is not approved yet' }), {
+          status: 400,
+          headers: { ...corsHeaders, 'content-type': 'application/json' },
+        });
+      }
+    } else {
+      // Claim the request atomically before doing any of the actual work below.
+      // There was no guard against approving the same request twice (a
+      // double-click, or two staff members approving at once), which would
+      // send the applicant two separate invite/login emails. The status <>
+      // 'approved' condition is checked against the row's live value at the
+      // moment this update locks it, so only the first concurrent call can
+      // ever win the claim.
+      const { data: claimedReq } = await supabase
+        .from('access_requests')
+        .update({ status: 'approved' })
+        .eq('id', request_id)
+        .neq('status', 'approved')
+        .select('id');
+      if (!claimedReq?.length) {
+        return new Response(JSON.stringify({ ok: true, alreadyApproved: true }), {
+          headers: { ...corsHeaders, 'content-type': 'application/json' },
+        });
+      }
+    }
+
+    // Without a link there is no account and no mail: put a first approval
+    // back so it can be tried again.
+    const fail = async (message: string) => {
+      await record(mailOnly ? { approval_mail_error: message } : { status: reqRow.status, approval_mail_error: message });
+      return new Response(JSON.stringify({ error: message }), {
+        status: 500,
         headers: { ...corsHeaders, 'content-type': 'application/json' },
       });
-    }
+    };
 
     // Try creating a brand-new account first (invite). If that email is
     // already registered, fall back to a login link for the existing one.
@@ -205,7 +234,7 @@ Deno.serve(async (req) => {
       actionLink = inviteRes.data.properties?.action_link ?? null;
       // Carry what the applicant told us over to their new profile.
       const newUserId = inviteRes.data.user?.id;
-      if (newUserId) {
+      if (newUserId && !mailOnly) {
         await supabase
           .from('profiles')
           .update({
@@ -225,42 +254,38 @@ Deno.serve(async (req) => {
         options: { redirectTo: REDIRECT_TO },
       });
       if (recoveryRes.error) {
-        return new Response(
-          JSON.stringify({ error: `Could not create or find account: ${recoveryRes.error.message}` }),
-          { status: 500, headers: { ...corsHeaders, 'content-type': 'application/json' } }
-        );
+        return await fail(`Could not create or find account: ${recoveryRes.error.message}`);
       }
       actionLink = recoveryRes.data.properties?.action_link ?? null;
     }
 
-    if (!actionLink) {
-      return new Response(JSON.stringify({ error: 'No action link returned' }), {
-        status: 500,
-        headers: { ...corsHeaders, 'content-type': 'application/json' },
-      });
-    }
+    if (!actionLink) return await fail('No action link returned');
 
     const ownLink = toOwnActivationLink(actionLink);
-    if (!ownLink) {
-      return new Response(JSON.stringify({ error: 'Could not build activation link' }), {
-        status: 500,
-        headers: { ...corsHeaders, 'content-type': 'application/json' },
-      });
-    }
+    if (!ownLink) return await fail('Could not build activation link');
 
-    const resendRes = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        from: 'Solace Executive <hello@solaceexecutive.com>',
-        to: [reqRow.email],
-        subject: 'Welkom bij Solace Executive',
-        html: buildEmailHtml(reqRow.full_name || 'lid', ownLink.url, isNewAccount, reqRow.email || ''),
-      }),
-    });
-    if (!resendRes.ok) {
-      console.error('Resend send failed:', resendRes.status, await resendRes.text());
+    let mailError: string | null = null;
+    try {
+      const resendRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          from: 'Solace Executive <hello@solaceexecutive.com>',
+          to: [reqRow.email],
+          subject: 'Welkom bij Solace Executive',
+          html: buildEmailHtml(reqRow.full_name || 'lid', ownLink.url, isNewAccount, reqRow.email || ''),
+        }),
+      });
+      if (!resendRes.ok) mailError = `${resendRes.status}: ${(await resendRes.text()).slice(0, 300)}`;
+    } catch (e) {
+      mailError = String(e).slice(0, 300);
     }
+    if (mailError) console.error('Resend send failed:', mailError);
+    await record(
+      mailError
+        ? { approval_mail_error: mailError }
+        : { approval_mail_sent_at: new Date().toISOString(), approval_mail_error: null }
+    );
 
     // If the applicant already had the app installed when they applied and
     // notification permission was already granted, their request row carries
@@ -290,7 +315,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    return new Response(JSON.stringify({ ok: true, isNewAccount, emailed: resendRes.ok }), {
+    return new Response(JSON.stringify({ ok: true, isNewAccount, emailed: !mailError, mailError }), {
       headers: { ...corsHeaders, 'content-type': 'application/json' },
     });
   } catch (err) {

@@ -18,7 +18,7 @@ const json = (body: unknown, status = 200) =>
 
 const CATEGORIES = ['jet', 'yacht', 'watch', 'restaurant', 'hotel', 'car', 'event', 'other'];
 
-async function notifyStaff(service: string, notes: string, memberEmail: string, urgent: boolean) {
+async function notifyStaff(requestId: string, service: string, notes: string, memberEmail: string, urgent: boolean) {
   try {
     await fetch('https://formspree.io/f/xgojjlzv', {
       method: 'POST',
@@ -44,7 +44,8 @@ async function notifyStaff(service: string, notes: string, memberEmail: string, 
           title: urgent ? 'Spoed: nieuwe aanvraag' : 'Nieuwe aanvraag',
           body: `${memberEmail || 'Lid'}: ${service}`,
           sound: 'default',
-          data: { type: 'concierge' },
+          // Lets the team app open exactly this request on tap.
+          data: { type: 'request', requestId },
         }),
       });
     }
@@ -102,7 +103,7 @@ Deno.serve(async (req) => {
       return json({ error: insertError.message }, 500);
     }
 
-    await notifyStaff(service, notes, memberEmail, urgent || granted);
+    await notifyStaff(inserted.id, service, notes, memberEmail, urgent || granted);
     return json({ ok: true, id: inserted.id, priority: granted });
   } catch (err) {
     return json({ error: String(err) }, 500);

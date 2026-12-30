@@ -1,5 +1,9 @@
 // Supabase Edge Function: daily-nudges
 //
+// NOTHING here is sent to a member. Each suggestion is stored in
+// nudge_proposals (supabase/bouw-team.sql); the owner approves, edits or
+// throws it away in the team app, and only approval sends it (decide_nudge).
+//
 // The concierge chat only ever reacts when a member opens it. This runs
 // once a day (pg_cron, see supabase-schema.sql) and, for each active
 // member, asks Claude to look at what we actually know about them (saved
@@ -40,6 +44,9 @@ const MODEL = 'claude-haiku-4-5-20251001';
 // than the old flat 4-day cooldown, but still capped well below a drip.
 const MIN_GAP_DAYS = 2;
 const MAX_PER_WEEK = 2;
+// A proposal nobody decided on goes stale ("this weekend"), so the run two
+// days later retires it.
+const PROPOSAL_TTL_HOURS = 44;
 
 const DECIDE_TOOL = {
   name: 'decide_nudge',
@@ -120,7 +127,7 @@ Deno.serve(async (req) => {
   }
 
   // Test mode, only reachable with the shared secret like everything else:
-  //   ?dry=1               decide and return the messages, send and log nothing
+  //   ?dry=1               decide and return the messages, store nothing
   //   ?dry=1&ignore_gap=1  same, but skip the frequency caps so a test never
   //                        comes back empty just because of a recent nudge
   //   ?member=<profile id> only this member
@@ -181,6 +188,17 @@ Deno.serve(async (req) => {
       .not('push_token', 'is', null);
     if (membersError) throw membersError;
 
+    if (!dry) {
+      const { error: expireError } = await supabase
+        .from('nudge_proposals')
+        .update({ status: 'expired', decided_at: now.toISOString() })
+        .eq('status', 'pending')
+        .lt('created_at', new Date(now.getTime() - PROPOSAL_TTL_HOURS * 60 * 60 * 1000).toISOString());
+      // Without the table there is nowhere to put proposals: stop before
+      // spending any AI calls.
+      if (expireError) throw expireError;
+    }
+
     let nudged = 0;
     let skipped = 0;
     const previews: Array<{ member: string; lang: string | null; nudge_type: string; title: string; body: string }> = [];
@@ -199,22 +217,42 @@ Deno.serve(async (req) => {
         .gte('created_at', weekAgo)
         .order('created_at', { ascending: false });
       const sent = lastWeek || [];
+      // Proposals still waiting, or thrown away, count too: the same idea must
+      // not come back the next morning.
+      const { data: proposals } = await supabase
+        .from('nudge_proposals')
+        .select('title, body, status, created_at')
+        .eq('member_id', member.id)
+        .in('status', ['pending', 'rejected'])
+        .gte('created_at', weekAgo)
+        .order('created_at', { ascending: false });
+      const open = proposals || [];
       if (!ignoreGap) {
         const gapSince = now.getTime() - MIN_GAP_DAYS * 24 * 60 * 60 * 1000;
+        const waiting = open.some((p) => p.status === 'pending' || new Date(p.created_at).getTime() > gapSince);
         const tooSoon = sent.length > 0 && new Date(sent[0].created_at).getTime() > gapSince;
-        if (tooSoon || sent.length >= MAX_PER_WEEK) {
+        if (waiting || tooSoon || sent.length >= MAX_PER_WEEK) {
           skipped++;
           continue;
         }
       }
-      const recentlySent = sent.map((n) => `- ${n.nudge_type}: ${n.message}`).join('\n') || '(nothing in the last 7 days)';
+      const recentlySent =
+        [
+          ...sent.map((n) => `- ${n.nudge_type}: ${n.message}`),
+          ...open.filter((p) => p.status === 'rejected').map((p) => `- rejected by the team, do not suggest again: ${p.title}: ${p.body}`),
+        ].join('\n') || '(nothing in the last 7 days)';
 
-      const { data: recentRequests } = await supabase
-        .from('requests')
-        .select('service')
-        .eq('member_id', member.id)
-        .order('created_at', { ascending: false })
-        .limit(5);
+      // The member can switch off what Solène remembers and looks back at.
+      const useNotes = member.preferences?.solene_memory !== 'off';
+      const useHistory = member.preferences?.solene_history !== 'off';
+      const { data: recentRequests } = useHistory
+        ? await supabase
+            .from('requests')
+            .select('service')
+            .eq('member_id', member.id)
+            .order('created_at', { ascending: false })
+            .limit(5)
+        : { data: [] };
       const requestsList = (recentRequests || []).map((r) => `- ${r.service}`).join('\n') || '(geen eerdere verzoeken)';
 
       let birthdayNote = '';
@@ -239,7 +277,7 @@ ${recentlySent}
 
 Lid: ${member.full_name || 'onbekend'}
 Opgeslagen voorkeuren:
-${member.concierge_notes || '(geen)'}
+${(useNotes && member.concierge_notes) || '(geen)'}
 
 Recente verzoeken:
 ${requestsList}${birthdayNote}
@@ -265,28 +303,36 @@ ${opportunitiesList || '(geen)'}`;
         continue;
       }
 
-      const { error: insertError } = await supabase.from('member_nudges').insert({
+      const { error: insertError } = await supabase.from('nudge_proposals').insert({
         member_id: member.id,
         nudge_type: decision.nudge_type,
-        message: `${decision.title}: ${decision.body}`,
+        title: decision.title,
+        body: decision.body,
+        lang: memberLang,
       });
       if (insertError) {
-        console.error('Failed to log nudge:', insertError);
+        console.error('Failed to store proposal:', insertError);
         continue;
       }
-
-      await fetch('https://exp.host/--/api/v2/push/send', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({
-          to: member.push_token,
-          title: decision.title,
-          body: decision.body,
-          sound: 'default',
-          data: { type: 'nudge' },
-        }),
-      });
       nudged++;
+    }
+
+    // Tell the team there is something to look at.
+    if (!dry && nudged > 0) {
+      const { data: admins } = await supabase.from('profiles').select('push_token').eq('is_admin', true).not('push_token', 'is', null);
+      for (const admin of admins || []) {
+        await fetch('https://exp.host/--/api/v2/push/send', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({
+            to: admin.push_token,
+            title: 'Voorstellen wachten op jou',
+            body: `${nudged === 1 ? 'Er staat 1 bericht' : `Er staan ${nudged} berichten`} klaar om te bekijken. Er is niets verstuurd.`,
+            sound: 'default',
+            data: { type: 'nudge_review' },
+          }),
+        });
+      }
     }
 
     return new Response(JSON.stringify({ ok: true, dry, nudged, skipped, occasions: occasions.map((o) => o.key), previews }), {
