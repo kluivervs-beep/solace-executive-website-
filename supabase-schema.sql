@@ -2655,3 +2655,5 @@ begin
   return new;
 end;
 $$;
+
+-- Member fixes (removing a request cancels it): see supabase/bouw-leden.sql
