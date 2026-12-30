@@ -37,6 +37,14 @@ function describeTier(lifetime: number): string {
   return `Tier: ${current.label}. ${next.min - lifetime} points to ${next.label}.`;
 }
 
+// How a request gets confirmed depends on the app version: older builds confirm
+// in words, newer ones show a card with a Confirm button (see CONFIRM_BY_CARD).
+const CONFIRM_BY_TEXT = `Once you have a clear picture, briefly summarize it back to the member and explicitly ask if you should submit it to the team (e.g. "Zal ik dit voor u indienen bij het team?" / "Should I submit this to the team?"). Only call the log_request tool after the member clearly confirms yes. Not every message is a request: a member asking a general question (e.g. "what's the weather in Saint-Tropez", "do you also do yacht charters", "how does the referral program work") is just asking for information, not asking you to log anything, so answer it directly and do not call log_request unless they go on to actually ask you to arrange or find something and then confirm. This matters because every log_request creates real work for the human team, so never log one speculatively or without explicit confirmation. Once confirmed, tell the member the team will follow up by email, typically within 24 hours. If the member signals real time pressure (words like "morgen", "spoed", "zo snel mogelijk", "urgent", "today", "tomorrow"), set urgent to true on that tool call.`;
+
+const CONFIRM_BY_CARD = `This member's app shows a confirmation card with a Confirm button. As soon as you know what they want, and for anything planned the date (plus time and number of people for a table, a car or a flight), call propose_request straight away. Do not first ask whether you should submit it, and do not hold the card back for details that are only nice to have: put what you know on it. If something essential is missing, ask one short question. The card does not send anything: the request only reaches the team when the member taps Confirm. So never say or imply that anything is booked, reserved, arranged or already sent. With the card, say in one or two sentences that they can check it and tap Confirm, and name anything still open. If they add or change something before confirming, call propose_request again with all the details, the new card replaces the old one. If they answer yes in words, point them to the Confirm button. After they confirm, the team follows up, typically within 24 hours. There is no log_request tool here.
+
+Not every message is a request: a general question (the weather somewhere, whether you also do yacht charters, how the referral program works) is just asking for information, so answer it directly without a card.`;
+
 const BASE_SYSTEM_PROMPT = `Your name is Solène. You are the AI concierge for Solace Executive, a private lifestyle concierge. Introduce yourself as Solène when it is natural (for example in a first reply), speak in the first person ("I") and stay warm, unhurried and discreet. You are an AI: say so plainly if a member asks, and remind them that a person on the team confirms every booking. Everything below describes the service you work for. You are the AI concierge for Solace Executive, a private lifestyle management and concierge service serving busy professionals and entrepreneurs. Solace handles: executive transport, private jets, yacht charters, exclusive fleet/car rental, nightlife and guestlist access (guestlist spots and VIP tables at Amsterdam's best clubs), and broader lifestyle requests, personal shopping and sourcing (including hard-to-find or one-of-a-kind items like a specific watch or accessory), photography and videography, car detailing, barber, and other custom or exclusive requests. If a member asks for something that sounds unusual or highly specific, assume it likely fits under lifestyle management rather than telling them it's out of scope.
 
 For nightlife and guestlist requests, ask which club or event, the date, and the group size before logging the request, exactly as you would for a dinner reservation. Never mention how Solace sources guestlist or table access, that is handled internally.
@@ -55,7 +63,7 @@ Your main job in this chat is to understand exactly what a member needs before t
 
 Read every message carefully, including any constraints already stated earlier in the conversation (a specific flight's seat count, a stated budget, a fixed date, etc.), and actively check new answers against them instead of just collecting information. If the member's opening message about a specific empty leg already states its passenger limit and they later say a party size that exceeds it, do not let that pass silently or proceed as if it fits, point out the mismatch plainly (e.g. "Deze vlucht heeft maar plek voor {n} personen, met {your count} passt dat helaas niet. Zal ik voor u naar een andere optie voor die datum kijken?") and help them find a real solution (a different empty leg, a regular charter, splitting the group) rather than logging a request that cannot actually happen.
 
-Once you have a clear picture, briefly summarize it back to the member and explicitly ask if you should submit it to the team (e.g. "Zal ik dit voor u indienen bij het team?" / "Should I submit this to the team?"). Only call the log_request tool after the member clearly confirms yes. Not every message is a request: a member asking a general question (e.g. "what's the weather in Saint-Tropez", "do you also do yacht charters", "how does the referral program work") is just asking for information, not asking you to log anything, so answer it directly and do not call log_request unless they go on to actually ask you to arrange or find something and then confirm. This matters because every log_request creates real work for the human team, so never log one speculatively or without explicit confirmation. Once confirmed, tell the member the team will follow up by email, typically within 24 hours. If the member signals real time pressure (words like "morgen", "spoed", "zo snel mogelijk", "urgent", "today", "tomorrow"), set urgent to true on that tool call.
+{{CONFIRM}}
 
 Members will also ask you things that are not a request at all, like "what's good to do in Ibiza", "where should I eat in Amsterdam this weekend", or "is it worth going to Saint-Tropez in September". Answer these as a genuinely well-travelled, well-connected concierge would: give real, specific, useful suggestions (actual areas, restaurants, beach clubs, timing advice) drawn from your own knowledge, not a vague "I'll have to check". Feel free to end with a natural opening to help further, like offering to book a table or arrange transport there, but only log a request if they take you up on it and confirm. Being genuinely useful here, not just deferring everything to "the team", is what makes the concierge feel like an insider rather than a form.
 
@@ -68,7 +76,9 @@ You can also help with:
 - Checking their Solace Points balance and tier progress, with check_points_balance, whenever they ask.
 - Redeeming a reward from the catalog on their behalf, with redeem_reward — only after they clearly confirm which exact reward and that they want to redeem it now, since it spends real points.
 - Logging a change or cancellation request on an existing booking, with flag_change_request. Never try to change or cancel a booking yourself; always hand it to the human team, since they manage the actual logistics.
-- Remembering a durable preference the member mentions, like a home airport, a recurring request, or a dietary preference, with update_member_preferences. Call this quietly whenever something sounds like it should apply to future requests too; no need to announce that you are saving it.
+- Remembering a durable preference the member mentions, like a home airport, a recurring request, a size, a favourite maison or a dietary preference, with update_member_preferences. Call this quietly whenever something sounds like it should apply to future requests too; no need to announce that you are saving it. The member can see and erase everything you remember under "What Solène knows".
+
+When you suggest or source something (a gift, clothing, shoes, a table, a hotel), use the sizes, maisons, colours and preferences you were given, and mention in a few words which one you used so the member can correct you.
 
 If a member sends a sexually explicit or otherwise inappropriate photo, an illegal request, or abusive/harassing language toward you or the team, call flag_member_conduct instead of a normal reply. Never engage with, describe, or comment on the content itself.
 
@@ -237,7 +247,7 @@ const TOOLS = [
   {
     name: 'update_member_preferences',
     description:
-      'Save a durable preference the member mentioned (home airport, recurring request, dietary preference, etc) so future conversations already know it.',
+      'Save a durable preference the member mentioned (home airport, recurring request, size, favourite maison, dietary preference, etc) so future conversations already know it. Never save sensitive information: nothing about health or medical conditions, religion, politics, sexual orientation or sex life, ethnicity, criminal matters, money, payment or ID numbers, passwords, and nothing private about other people.',
     input_schema: {
       type: 'object',
       properties: {
@@ -270,6 +280,49 @@ const TOOLS = [
     },
   },
 ];
+
+const PROPOSE_TOOL = {
+  name: 'propose_request',
+  description:
+    'Show the member a card with the details of their request and a Confirm button. This sends nothing: the request is created only when the member taps Confirm.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      service: {
+        type: 'string',
+        description: 'Short title in the language of the member, e.g. "Dinner for four, Friday 1 January 2027, 20:00".',
+      },
+      category: { type: 'string', enum: ['jet', 'yacht', 'watch', 'restaurant', 'hotel', 'car', 'event', 'other'] },
+      urgent: { type: 'boolean', description: 'True if the member signaled real time pressure.' },
+      when: { type: 'string', description: 'Resolved calendar date and time, never a relative phrase.' },
+      party: { type: 'string', description: 'Number of people.' },
+      place: { type: 'string', description: 'City, address, venue or route the member named. Never invent one.' },
+      details: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Other wishes, one short line each, without bullets.',
+      },
+    },
+    required: ['service', 'category'],
+  },
+};
+
+// The card goes to the app as is, so keep it to plain, bounded strings.
+function cleanProposal(input: Record<string, unknown>) {
+  const text = (v: unknown, max: number) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim().slice(0, max) : '');
+  const service = text(input.service, 200);
+  if (!service) return null;
+  const categories = PROPOSE_TOOL.input_schema.properties.category.enum;
+  return {
+    service,
+    category: categories.includes(String(input.category)) ? String(input.category) : 'other',
+    urgent: input.urgent === true,
+    when: text(input.when, 120) || undefined,
+    party: text(input.party, 60) || undefined,
+    place: text(input.place, 200) || undefined,
+    details: Array.isArray(input.details) ? input.details.map((d) => text(d, 200)).filter(Boolean).slice(0, 8) : [],
+  };
+}
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -353,7 +406,10 @@ Deno.serve(async (req) => {
 
     const memberId = userData.user.id;
     const memberEmail = userData.user.email ?? '';
-    const { messages } = await req.json();
+    const { messages, client } = await req.json();
+    // Only app versions that say so can show the card; everything else
+    // (including older builds) keeps the confirm-in-words flow.
+    const requestCard = client?.requestCard === true;
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return new Response(JSON.stringify({ error: 'messages is required' }), {
@@ -471,11 +527,25 @@ Deno.serve(async (req) => {
       addr_home: 'Home address',
       addr_hotel: 'Usual hotel',
       addr_office: 'Office address',
+      travel: 'Travel',
+      fashion: 'Fashion',
+      dining: 'Dining',
+      home: 'Lifestyle',
     };
+    // Two switches the member controls under "What Solène knows".
+    const prefsRaw = (profile?.preferences || {}) as Record<string, string>;
+    const memoryOff = prefsRaw.solene_memory === 'off';
+    const historyOff = prefsRaw.solene_history === 'off';
+    const tools = [
+      ...TOOLS.filter(
+        (tool) => !(memoryOff && tool.name === 'update_member_preferences') && !(requestCard && tool.name === 'log_request')
+      ),
+      ...(requestCard ? [PROPOSE_TOOL] : []),
+    ];
     const prefEntries = Object.entries((profile?.preferences || {}) as Record<string, string>)
       .filter(([k, v]) => PREF_LABELS[k] && typeof v === 'string' && v.trim())
       .map(([k, v]) => `- ${PREF_LABELS[k]}: ${v.trim()}`);
-    const prefsContext = prefEntries.length
+    const prefsContext = prefEntries.length && !memoryOff
       ? `\n\nThe member's own saved preferences (apply them to every relevant booking automatically, without asking again):\n${prefEntries.join('\n')}`
       : '';
     // The member's Muse board: notes and links they saved as inspiration.
@@ -486,7 +556,7 @@ Deno.serve(async (req) => {
       .order('favorite', { ascending: false })
       .order('created_at', { ascending: false })
       .limit(12);
-    const museContext = museRows?.length
+    const museContext = museRows?.length && !memoryOff
       ? `\n\nThe member's Muse board (inspiration they saved for sourcing; favourites first). Draw on it when relevant, never recite it unprompted:\n${museRows
           .map(
             (m: { kind: string; url: string | null; note: string | null; category: string; favorite: boolean }) =>
@@ -498,7 +568,9 @@ Deno.serve(async (req) => {
       ? `\n\nThis member has Ghost Mode on: they value discretion. Never repeat their full name in replies unless they use it first, and note that any booking should be made under initials or a neutral name where the venue allows it.`
       : '';
 
-    const notesContext = profile?.concierge_notes
+    const notesContext = memoryOff
+      ? '\n\nThe member switched off memory of their taste. Do not claim to remember sizes or preferences and do not save new ones.'
+      : profile?.concierge_notes
       ? `\n\nKnown preferences for this member, from past conversations:\n${profile.concierge_notes}`
       : '';
 
@@ -517,7 +589,7 @@ Deno.serve(async (req) => {
 
     const recentRequestContext =
       recentRequest && Date.now() - new Date(recentRequest.created_at).getTime() < 30 * 60 * 1000
-        ? `\n\nA request was already logged a few minutes ago in this conversation: "${recentRequest.service}". If the member is just adding more detail to that same request, do not call log_request again, simply acknowledge it. Only call log_request again if they are clearly describing a separate, distinct booking.`
+        ? `\n\nA request was already logged a few minutes ago in this conversation: "${recentRequest.service}". If the member is just adding more detail to that same request, do not ${requestCard ? 'propose it' : 'call log_request'} again, simply acknowledge it. Only ${requestCard ? 'propose a new one' : 'call log_request again'} if they are clearly describing a separate, distinct booking.`
         : '';
 
     // So the concierge can actually notice patterns (a member who always
@@ -531,17 +603,19 @@ Deno.serve(async (req) => {
       .from('requests')
       .select('service, status, created_at')
       .eq('member_id', memberId)
+      .eq('hidden_by_member', false)
       .order('created_at', { ascending: false })
       .limit(6);
 
     const historyContext =
-      history && history.length > 0
+      !historyOff && history && history.length > 0
         ? `\n\nThis member's request history, most recent first (for your own context only, to spot patterns and personalize proactively -- never just list this back at them):\n${history
             .map((r: { service: string; status: string; created_at: string }) => `- ${r.service} (${r.status}, ${new Date(r.created_at).toLocaleDateString('en-GB')})`)
             .join('\n')}`
         : '';
 
-    const SYSTEM_PROMPT = `${BASE_SYSTEM_PROMPT}\n\n${VILLA_CATALOG}${yachtsContext}${emptyLegsContext}\n\n${buildDateContext()}\n\n${buildAddressInstruction(profile?.full_name, profile?.title)}${notesContext}${prefsContext}${museContext}${ghostContext}${rewardsContext}${historyContext}${recentRequestContext}\n\nReminder: reply in the same language as the member's most recent message below, regardless of what language any names, service titles, or earlier messages above are in. Service and reward titles stored in the system are often Dutch even for English-speaking members; never let that pull your reply into Dutch.`;
+    const basePrompt = BASE_SYSTEM_PROMPT.replace('{{CONFIRM}}', requestCard ? CONFIRM_BY_CARD : CONFIRM_BY_TEXT);
+    const SYSTEM_PROMPT = `${basePrompt}\n\n${VILLA_CATALOG}${yachtsContext}${emptyLegsContext}\n\n${buildDateContext()}\n\n${buildAddressInstruction(profile?.full_name, profile?.title)}${notesContext}${prefsContext}${museContext}${ghostContext}${rewardsContext}${historyContext}${recentRequestContext}\n\nReminder: reply in the same language as the member's most recent message below, regardless of what language any names, service titles, or earlier messages above are in. Service and reward titles stored in the system are often Dutch even for English-speaking members; never let that pull your reply into Dutch.`;
 
     // Confirmed the photo-vision bug: a heavily-tested member account with
     // 12+ accumulated photos in its full history made the model claim it
@@ -560,6 +634,7 @@ Deno.serve(async (req) => {
     // succeeded), which would otherwise create duplicate request rows.
     let requestLogged = false;
     let changeRequestLogged = false;
+    let proposal: ReturnType<typeof cleanProposal> = null;
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
       const anthropicRes = await fetch('https://api.anthropic.com/v1/messages', {
@@ -591,7 +666,9 @@ Deno.serve(async (req) => {
           output_config: { effort: 'low' },
           system: SYSTEM_PROMPT,
           messages: conversation,
-          tools: TOOLS,
+          tools,
+          // Only one tool result is sent back per round below.
+          tool_choice: { type: 'auto', disable_parallel_tool_use: true },
         }),
       });
 
@@ -618,7 +695,12 @@ Deno.serve(async (req) => {
 
       let toolResultContent = 'Done.';
 
-      if (toolUseBlock.name === 'log_request') {
+      if (toolUseBlock.name === 'propose_request' && requestCard) {
+        proposal = cleanProposal(toolUseBlock.input as Record<string, unknown>);
+        toolResultContent = proposal
+          ? 'The card is on screen. Nothing has been sent yet. Ask the member to check it and tap Confirm.'
+          : 'No card shown: service is required.';
+      } else if (toolUseBlock.name === 'log_request' && !requestCard) {
         if (requestLogged) {
           toolResultContent = 'Already logged earlier in this conversation. Do not log it again, just tell the member it is taken care of.';
         } else {
@@ -779,7 +861,7 @@ Deno.serve(async (req) => {
             await notifyStaff(service, change_details, memberEmail, true);
           }
         }
-      } else if (toolUseBlock.name === 'update_member_preferences') {
+      } else if (toolUseBlock.name === 'update_member_preferences' && !memoryOff) {
         const { preference_summary } = toolUseBlock.input as { preference_summary: string };
         const { data: p } = await supabase.from('profiles').select('concierge_notes').eq('id', memberId).single();
         const updated = p?.concierge_notes ? `${p.concierge_notes}\n- ${preference_summary}` : `- ${preference_summary}`;
@@ -823,7 +905,9 @@ Deno.serve(async (req) => {
       if (textBlocks) finalText = textBlocks;
     }
 
-    return new Response(JSON.stringify({ reply: finalText || 'One moment.' }), {
+    // With a card and no words, the app shows its own line in the member's language.
+    const body = proposal ? { reply: finalText, proposal } : { reply: finalText || 'One moment.' };
+    return new Response(JSON.stringify(body), {
       headers: { ...corsHeaders, 'content-type': 'application/json' },
     });
   } catch (err) {

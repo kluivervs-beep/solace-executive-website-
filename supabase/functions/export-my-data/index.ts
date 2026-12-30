@@ -30,6 +30,7 @@ const TABLES: [string, string][] = [
   ['member_nudges', 'member_id'],
   ['point_transactions', 'member_id'],
   ['invoices', 'member_id'],
+  ['member_moments', 'member_id'],
 ];
 
 Deno.serve(async (req) => {
