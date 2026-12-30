@@ -242,12 +242,17 @@ Deno.serve(async (req) => {
           ...open.filter((p) => p.status === 'rejected').map((p) => `- rejected by the team, do not suggest again: ${p.title}: ${p.body}`),
         ].join('\n') || '(nothing in the last 7 days)';
 
-      const { data: recentRequests } = await supabase
-        .from('requests')
-        .select('service')
-        .eq('member_id', member.id)
-        .order('created_at', { ascending: false })
-        .limit(5);
+      // The member can switch off what Solène remembers and looks back at.
+      const useNotes = member.preferences?.solene_memory !== 'off';
+      const useHistory = member.preferences?.solene_history !== 'off';
+      const { data: recentRequests } = useHistory
+        ? await supabase
+            .from('requests')
+            .select('service')
+            .eq('member_id', member.id)
+            .order('created_at', { ascending: false })
+            .limit(5)
+        : { data: [] };
       const requestsList = (recentRequests || []).map((r) => `- ${r.service}`).join('\n') || '(geen eerdere verzoeken)';
 
       let birthdayNote = '';
@@ -272,7 +277,7 @@ ${recentlySent}
 
 Lid: ${member.full_name || 'onbekend'}
 Opgeslagen voorkeuren:
-${member.concierge_notes || '(geen)'}
+${(useNotes && member.concierge_notes) || '(geen)'}
 
 Recente verzoeken:
 ${requestsList}${birthdayNote}
