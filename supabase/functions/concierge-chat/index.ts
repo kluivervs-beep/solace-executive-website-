@@ -68,7 +68,9 @@ You can also help with:
 - Checking their Solace Points balance and tier progress, with check_points_balance, whenever they ask.
 - Redeeming a reward from the catalog on their behalf, with redeem_reward — only after they clearly confirm which exact reward and that they want to redeem it now, since it spends real points.
 - Logging a change or cancellation request on an existing booking, with flag_change_request. Never try to change or cancel a booking yourself; always hand it to the human team, since they manage the actual logistics.
-- Remembering a durable preference the member mentions, like a home airport, a recurring request, or a dietary preference, with update_member_preferences. Call this quietly whenever something sounds like it should apply to future requests too; no need to announce that you are saving it.
+- Remembering a durable preference the member mentions, like a home airport, a recurring request, a size, a favourite maison or a dietary preference, with update_member_preferences. Call this quietly whenever something sounds like it should apply to future requests too; no need to announce that you are saving it. The member can see and erase everything you remember under "What Solène knows".
+
+When you suggest or source something (a gift, clothing, shoes, a table, a hotel), use the sizes, maisons, colours and preferences you were given, and mention in a few words which one you used so the member can correct you.
 
 If a member sends a sexually explicit or otherwise inappropriate photo, an illegal request, or abusive/harassing language toward you or the team, call flag_member_conduct instead of a normal reply. Never engage with, describe, or comment on the content itself.
 
@@ -237,7 +239,7 @@ const TOOLS = [
   {
     name: 'update_member_preferences',
     description:
-      'Save a durable preference the member mentioned (home airport, recurring request, dietary preference, etc) so future conversations already know it.',
+      'Save a durable preference the member mentioned (home airport, recurring request, size, favourite maison, dietary preference, etc) so future conversations already know it. Never save sensitive information: nothing about health or medical conditions, religion, politics, sexual orientation or sex life, ethnicity, criminal matters, money, payment or ID numbers, passwords, and nothing private about other people.',
     input_schema: {
       type: 'object',
       properties: {
@@ -471,11 +473,20 @@ Deno.serve(async (req) => {
       addr_home: 'Home address',
       addr_hotel: 'Usual hotel',
       addr_office: 'Office address',
+      travel: 'Travel',
+      fashion: 'Fashion',
+      dining: 'Dining',
+      home: 'Lifestyle',
     };
+    // Two switches the member controls under "What Solène knows".
+    const prefsRaw = (profile?.preferences || {}) as Record<string, string>;
+    const memoryOff = prefsRaw.solene_memory === 'off';
+    const historyOff = prefsRaw.solene_history === 'off';
+    const tools = memoryOff ? TOOLS.filter((tool) => tool.name !== 'update_member_preferences') : TOOLS;
     const prefEntries = Object.entries((profile?.preferences || {}) as Record<string, string>)
       .filter(([k, v]) => PREF_LABELS[k] && typeof v === 'string' && v.trim())
       .map(([k, v]) => `- ${PREF_LABELS[k]}: ${v.trim()}`);
-    const prefsContext = prefEntries.length
+    const prefsContext = prefEntries.length && !memoryOff
       ? `\n\nThe member's own saved preferences (apply them to every relevant booking automatically, without asking again):\n${prefEntries.join('\n')}`
       : '';
     // The member's Muse board: notes and links they saved as inspiration.
@@ -486,7 +497,7 @@ Deno.serve(async (req) => {
       .order('favorite', { ascending: false })
       .order('created_at', { ascending: false })
       .limit(12);
-    const museContext = museRows?.length
+    const museContext = museRows?.length && !memoryOff
       ? `\n\nThe member's Muse board (inspiration they saved for sourcing; favourites first). Draw on it when relevant, never recite it unprompted:\n${museRows
           .map(
             (m: { kind: string; url: string | null; note: string | null; category: string; favorite: boolean }) =>
@@ -498,7 +509,9 @@ Deno.serve(async (req) => {
       ? `\n\nThis member has Ghost Mode on: they value discretion. Never repeat their full name in replies unless they use it first, and note that any booking should be made under initials or a neutral name where the venue allows it.`
       : '';
 
-    const notesContext = profile?.concierge_notes
+    const notesContext = memoryOff
+      ? '\n\nThe member switched off memory of their taste. Do not claim to remember sizes or preferences and do not save new ones.'
+      : profile?.concierge_notes
       ? `\n\nKnown preferences for this member, from past conversations:\n${profile.concierge_notes}`
       : '';
 
@@ -531,11 +544,12 @@ Deno.serve(async (req) => {
       .from('requests')
       .select('service, status, created_at')
       .eq('member_id', memberId)
+      .eq('hidden_by_member', false)
       .order('created_at', { ascending: false })
       .limit(6);
 
     const historyContext =
-      history && history.length > 0
+      !historyOff && history && history.length > 0
         ? `\n\nThis member's request history, most recent first (for your own context only, to spot patterns and personalize proactively -- never just list this back at them):\n${history
             .map((r: { service: string; status: string; created_at: string }) => `- ${r.service} (${r.status}, ${new Date(r.created_at).toLocaleDateString('en-GB')})`)
             .join('\n')}`
@@ -591,7 +605,7 @@ Deno.serve(async (req) => {
           output_config: { effort: 'low' },
           system: SYSTEM_PROMPT,
           messages: conversation,
-          tools: TOOLS,
+          tools,
         }),
       });
 
@@ -779,7 +793,7 @@ Deno.serve(async (req) => {
             await notifyStaff(service, change_details, memberEmail, true);
           }
         }
-      } else if (toolUseBlock.name === 'update_member_preferences') {
+      } else if (toolUseBlock.name === 'update_member_preferences' && !memoryOff) {
         const { preference_summary } = toolUseBlock.input as { preference_summary: string };
         const { data: p } = await supabase.from('profiles').select('concierge_notes').eq('id', memberId).single();
         const updated = p?.concierge_notes ? `${p.concierge_notes}\n- ${preference_summary}` : `- ${preference_summary}`;
