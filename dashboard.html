@@ -1959,6 +1959,9 @@
           approveBtn.textContent = 'Goedkeuren';
           return;
         }
+        if (data?.emailed === false) {
+          alert('Goedgekeurd, maar de welkomstmail is niet verzonden. Verstuur hem opnieuw vanuit de app (Toegang).');
+        }
         loadAccessRequests();
       });
       const rejectBtn = row.querySelector('[data-action="reject"]');

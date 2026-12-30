@@ -81,3 +81,9 @@ end;
 $$;
 revoke execute on function public.decide_nudge(uuid, boolean, text, text) from public, anon;
 grant execute on function public.decide_nudge(uuid, boolean, text, text) to authenticated;
+
+------------------------------------------------------------------------------
+-- 2. Approval mail: remember whether it went out, so it can be sent again.
+------------------------------------------------------------------------------
+alter table public.access_requests add column if not exists approval_mail_sent_at timestamptz;
+alter table public.access_requests add column if not exists approval_mail_error text;
